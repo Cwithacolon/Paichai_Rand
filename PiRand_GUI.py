@@ -136,24 +136,53 @@ def gray(value, min_val, max_val):
 
 
 class App:
+    PAD = 5                   # 타일 바깥 여백
+    MIN_SIZE, MAX_SIZE = 2, 80  # 타일 크기(px) 범위
+    MAX_COLS = 200            # 슬라이더 최대 칸 수
+
     def __init__(self, root):
         root.title("난수 타일 보기")
-        root.geometry("900x650")
+        root.geometry("900x700")
 
-        top = tk.Frame(root, padx=8, pady=8)
+        self.results, self.lo, self.hi = [], 0, 1
+        self.cols, self.auto_cols, self.size = 40, 40, 20
+
+        # ----- 1줄: 입력칸 -----
+        top = tk.Frame(root, padx=8, pady=6)
         top.pack(fill="x")
         self.entries = {}
-        fields = [("min", "최솟값", "1"), ("max", "최댓값", "10"),
-                  ("seed", "시드", "17"), ("n", "횟수", "500"),
-                  ("cols", "가로 칸(0=자동)", "0")]
-        for key, label, default in fields:
+        for key, label, default in [("min", "최솟값", "1"), ("max", "최댓값", "10"),
+                                    ("seed", "시드", "17"), ("n", "횟수", "500")]:
             tk.Label(top, text=label).pack(side="left")
-            entry = tk.Entry(top, width=7)
+            entry = tk.Entry(top, width=8)
             entry.insert(0, default)
             entry.pack(side="left", padx=(3, 10))
-            entry.bind("<Return>", lambda e: self.draw())
+            entry.bind("<Return>", lambda e: self.generate_tiles())
             self.entries[key] = entry
-        tk.Button(top, text="생성", command=self.draw).pack(side="left")
+        tk.Button(top, text="생성", command=self.generate_tiles).pack(side="left")
+
+        # ----- 2줄: 가로 칸 (숫자 입력 + 슬라이더) -----
+        row2 = tk.Frame(root, padx=8)
+        row2.pack(fill="x")
+        tk.Label(row2, text="가로 칸").pack(side="left")
+        self.cols_entry = tk.Entry(row2, width=5)
+        self.cols_entry.pack(side="left", padx=3)
+        self.cols_entry.bind("<Return>", lambda e: self.apply_cols_entry())
+        self.slider = tk.Scale(row2, from_=1, to=self.MAX_COLS, orient="horizontal",
+                               showvalue=False, command=self.on_slider)
+        self.slider.pack(side="left", fill="x", expand=True, padx=8)
+        tk.Button(row2, text="자동", command=self.use_auto_cols).pack(side="left")
+
+        # ----- 3줄: 확대/축소 -----
+        row3 = tk.Frame(root, padx=8, pady=4)
+        row3.pack(fill="x")
+        for text, command in [("－ 축소", lambda: self.zoom(1 / 1.25)),
+                              ("＋ 확대", lambda: self.zoom(1.25)),
+                              ("화면 폭에 맞춤", self.fit_width)]:
+            tk.Button(row3, text=text, command=command).pack(side="left", padx=(0, 5))
+        self.zoom_label = tk.Label(row3)
+        self.zoom_label.pack(side="left", padx=5)
+        tk.Label(row3, text="Ctrl+휠: 확대/축소, 드래그: 이동").pack(side="right")
 
         self.stats = tk.Label(root, anchor="w", padx=8, font=("", 12, "bold"))
         self.stats.pack(fill="x")
@@ -161,6 +190,7 @@ class App:
                              text="타일에 마우스를 올리면 값이 보입니다.")
         self.info.pack(fill="x")
 
+        # ----- 타일 영역 -----
         frame = tk.Frame(root)
         frame.pack(fill="both", expand=True)
         self.canvas = tk.Canvas(frame, bg="#7a9cc6", highlightthickness=0)
@@ -171,55 +201,136 @@ class App:
         xbar.pack(side="bottom", fill="x")
         self.canvas.pack(side="left", fill="both", expand=True)
 
-        self.draw()
+        c = self.canvas
+        c.bind("<Motion>", self.on_motion)
+        c.bind("<ButtonPress-1>", lambda e: c.scan_mark(e.x, e.y))
+        c.bind("<B1-Motion>", lambda e: c.scan_dragto(e.x, e.y, gain=1))
+        # 휠 이벤트는 Tk 버전/OS마다 달라서 두 방식을 모두 연결
+        for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            c.bind(seq, self.on_wheel)
+        for seq in ("<Control-MouseWheel>", "<Control-Button-4>", "<Control-Button-5>"):
+            c.bind(seq, self.on_ctrl_wheel)
 
-    def draw(self):
+        root.update_idletasks()
+        self.generate_tiles()
+
+    # ----- 생성과 그리기 -----
+    def generate_tiles(self):
         try:
             v = {k: int(e.get()) for k, e in self.entries.items()}
         except ValueError:
             messagebox.showerror("입력 오류", "숫자(정수)만 입력해 주세요.")
             return
-        lo, hi, seed, n, cols = v["min"], v["max"], v["seed"], v["n"], v["cols"]
-        if hi < lo or seed < 0 or not 1 <= n <= MAX_TILES or cols < 0:
+        lo, hi, seed, n = v["min"], v["max"], v["seed"], v["n"]
+        if hi < lo or seed < 0 or not 1 <= n <= MAX_TILES:
             messagebox.showerror(
-                "입력 오류",
-                f"최댓값 ≥ 최솟값, 시드 ≥ 0, 1 ≤ 횟수 ≤ {MAX_TILES}, 가로 칸 ≥ 0")
+                "입력 오류", f"최댓값 ≥ 최솟값, 시드 ≥ 0, 1 ≤ 횟수 ≤ {MAX_TILES}")
             return
 
-        results = generate(lo, hi, seed, n)
+        self.results, self.lo, self.hi = generate(lo, hi, seed, n), lo, hi
         found = find_period(lo, hi, seed, n)
-        average = sum(results) / n
+        average = sum(self.results) / n
 
         if found:
             start, period = found
             period_text = f"주기: {period}  (반복 전 {start}개)"
         else:
-            start, period = 0, 0
+            period = 0
             period_text = "주기: 탐색 한도 안에서 못 찾음"
+        # 자동 칸 수: 주기가 슬라이더 범위 안이면 한 줄 = 한 주기
+        self.auto_cols = period if 2 <= period <= self.MAX_COLS else 40
 
-        # 자동: 주기가 적당하면 한 줄 = 한 주기
-        if cols == 0:
-            cols = period if 2 <= period <= 100 else 40
+        self.stats.config(text=f"평균: {average:.4f}   "
+                               f"(이론상 중간값 {(lo + hi) / 2:.2f})   {period_text}")
+        self.set_cols(self.auto_cols)
+        self.fit_width()
 
-        self.stats.config(
-            text=f"평균: {average:.4f}   (이론상 중간값 {(lo + hi) / 2:.2f})   "
-                 f"{period_text}   한 줄: {cols}칸")
-
-        size = max(8, min(30, 860 // cols))
+    def redraw(self):
         self.canvas.delete("all")
-        for idx, value in enumerate(results):
-            row, col = divmod(idx, cols)
-            x, y = col * size + 5, row * size + 5
-            tile = self.canvas.create_rectangle(
-                x, y, x + size - 1, y + size - 1,
-                fill=gray(value, lo, hi), outline="")
-            self.canvas.tag_bind(
-                tile, "<Enter>",
-                lambda e, i=idx + 1, val=value:
-                    self.info.config(text=f"{i}회차: {val}"))
-        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+        size = self.size
+        gap = 1 if size >= 6 else 0  # 작게 볼 때는 틈을 없앰
+        for idx, value in enumerate(self.results):
+            row, col = divmod(idx, self.cols)
+            x, y = col * size + self.PAD, row * size + self.PAD
+            self.canvas.create_rectangle(x, y, x + size - gap, y + size - gap,
+                                         fill=gray(value, self.lo, self.hi), width=0)
+        rows = -(-len(self.results) // self.cols)
+        self.canvas.configure(scrollregion=(0, 0, self.cols * size + 2 * self.PAD,
+                                            rows * size + 2 * self.PAD))
+        self.zoom_label.config(text=f"타일 {size}px")
+
+    # ----- 가로 칸 -----
+    def set_cols(self, cols):
+        self.cols = cols
+        self.slider.set(min(cols, self.MAX_COLS))
+        self.cols_entry.delete(0, "end")
+        self.cols_entry.insert(0, str(cols))
+
+    def on_slider(self, value):
+        cols = int(float(value))
+        # 코드에서 slider.set 한 경우(값이 이미 같음)는 무시
+        if cols != min(self.cols, self.MAX_COLS):
+            self.set_cols(cols)
+            self.redraw()
+
+    def apply_cols_entry(self):
+        try:
+            cols = int(self.cols_entry.get())
+        except ValueError:
+            cols = -1
+        if not 0 <= cols <= MAX_TILES:
+            messagebox.showerror("입력 오류", "가로 칸은 0(자동) 이상의 정수입니다.")
+            return
+        self.set_cols(cols or self.auto_cols)
+        self.redraw()
+
+    def use_auto_cols(self):
+        self.set_cols(self.auto_cols)
+        self.redraw()
+
+    # ----- 확대/축소 -----
+    def zoom(self, factor, x=None, y=None):
+        """(x, y) 지점을 고정한 채 확대/축소. 생략하면 화면 가운데"""
+        c = self.canvas
+        x = c.winfo_width() // 2 if x is None else x
+        y = c.winfo_height() // 2 if y is None else y
+        new = round(self.size * factor)
+        if new == self.size:  # 작은 크기에서도 최소 1px은 변하게
+            new += 1 if factor > 1 else -1
+        new = max(self.MIN_SIZE, min(self.MAX_SIZE, new))
+        if new == self.size:
+            return
+        col = (c.canvasx(x) - self.PAD) / self.size
+        row = (c.canvasy(y) - self.PAD) / self.size
+        self.size = new
+        self.redraw()
+        _, _, width, height = map(float, c.cget("scrollregion").split())
+        c.xview_moveto(max(0, col * new + self.PAD - x) / width)
+        c.yview_moveto(max(0, row * new + self.PAD - y) / height)
+
+    def fit_width(self):
+        width = max(self.canvas.winfo_width(), 800) - 2 * self.PAD
+        self.size = max(self.MIN_SIZE, min(30, width // self.cols))
+        self.redraw()
         self.canvas.xview_moveto(0)
         self.canvas.yview_moveto(0)
+
+    # ----- 마우스 -----
+    def on_motion(self, event):
+        col = int((self.canvas.canvasx(event.x) - self.PAD) // self.size)
+        row = int((self.canvas.canvasy(event.y) - self.PAD) // self.size)
+        idx = row * self.cols + col
+        if row >= 0 and 0 <= col < self.cols and idx < len(self.results):
+            self.info.config(text=f"{idx + 1}회차 ({row + 1}줄 {col + 1}칸): "
+                                  f"{self.results[idx]}")
+
+    def on_wheel(self, event):
+        up = event.num == 4 or event.delta > 0
+        self.canvas.yview_scroll(-3 if up else 3, "units")
+
+    def on_ctrl_wheel(self, event):
+        up = event.num == 4 or event.delta > 0
+        self.zoom(1.25 if up else 1 / 1.25, event.x, event.y)
 
 
 if __name__ == "__main__":

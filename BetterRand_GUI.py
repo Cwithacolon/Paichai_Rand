@@ -66,6 +66,7 @@ class App:
     PAD = 5                   # 타일 바깥 여백
     MIN_SIZE, MAX_SIZE = 2, 80  # 타일 크기(px) 범위
     MAX_COLS = 200            # 슬라이더 최대 칸 수
+    MAX_SEED = 10000          # 시드 슬라이더 최댓값 (더 큰 값은 숫자 입력)
 
     def __init__(self, root):
         root.title("난수 타일 보기")
@@ -73,6 +74,9 @@ class App:
 
         self.results, self.lo, self.hi = [], 0, 1
         self.cols, self.auto_cols, self.size = 40, 40, 20
+        self.manual_cols = False  # 가로 칸을 직접 골랐는지
+        self.seed_pos = 17        # 코드가 알고 있는 시드 슬라이더 위치
+        self.pending = None       # 예약된 다시 그리기
 
         # ----- 1줄: 입력칸 -----
         top = tk.Frame(root, padx=8, pady=6)
@@ -87,6 +91,17 @@ class App:
             entry.bind("<Return>", lambda e: self.generate_tiles())
             self.entries[key] = entry
         tk.Button(top, text="생성", command=self.generate_tiles).pack(side="left")
+
+        # ----- 시드 슬라이더 -----
+        seed_row = tk.Frame(root, padx=8)
+        seed_row.pack(fill="x")
+        tk.Label(seed_row, text="시드 조절").pack(side="left")
+        tk.Button(seed_row, text="◀", command=lambda: self.step_seed(-1)).pack(side="left", padx=3)
+        self.seed_slider = tk.Scale(seed_row, from_=0, to=self.MAX_SEED, orient="horizontal",
+                                    showvalue=False, command=self.on_seed_slider)
+        self.seed_slider.set(self.seed_pos)
+        self.seed_slider.pack(side="left", fill="x", expand=True, padx=5)
+        tk.Button(seed_row, text="▶", command=lambda: self.step_seed(1)).pack(side="left")
 
         # ----- 2줄: 가로 칸 (숫자 입력 + 슬라이더) -----
         row2 = tk.Frame(root, padx=8)
@@ -142,7 +157,8 @@ class App:
         self.generate_tiles()
 
     # ----- 생성과 그리기 -----
-    def generate_tiles(self):
+    def generate_tiles(self, keep_view=False):
+        """keep_view=True면 확대 배율과 직접 고른 가로 칸을 유지"""
         try:
             v = {k: int(e.get()) for k, e in self.entries.items()}
         except ValueError:
@@ -169,8 +185,16 @@ class App:
 
         self.stats.config(text=f"평균: {average:.4f}   "
                                f"(이론상 중간값 {(lo + hi) / 2:.2f})   {period_text}")
-        self.set_cols(self.auto_cols)
-        self.fit_width()
+        self.seed_pos = min(seed, self.MAX_SEED)
+        self.seed_slider.set(self.seed_pos)
+        if keep_view:
+            if not self.manual_cols:
+                self.set_cols(self.auto_cols)
+            self.redraw()
+        else:
+            self.manual_cols = False
+            self.set_cols(self.auto_cols)
+            self.fit_width()
 
     def redraw(self):
         self.canvas.delete("all")
@@ -186,6 +210,33 @@ class App:
                                             rows * size + 2 * self.PAD))
         self.zoom_label.config(text=f"타일 {size}px")
 
+    # ----- 시드 -----
+    def change_seed(self, seed):
+        entry = self.entries["seed"]
+        entry.delete(0, "end")
+        entry.insert(0, str(seed))
+        # 드래그 중 계산이 밀리지 않도록 잠깐 멈췄을 때 한 번만 다시 그림
+        if self.pending:
+            self.canvas.after_cancel(self.pending)
+        self.pending = self.canvas.after(150, self.apply_seed)
+
+    def apply_seed(self):
+        self.pending = None
+        self.generate_tiles(keep_view=True)
+
+    def on_seed_slider(self, value):
+        seed = int(float(value))
+        if seed != self.seed_pos:  # 코드에서 set 한 경우는 무시
+            self.seed_pos = seed
+            self.change_seed(seed)
+
+    def step_seed(self, delta):
+        try:
+            seed = max(0, int(self.entries["seed"].get()) + delta)
+        except ValueError:
+            seed = self.seed_pos
+        self.change_seed(seed)
+
     # ----- 가로 칸 -----
     def set_cols(self, cols):
         self.cols = cols
@@ -197,6 +248,7 @@ class App:
         cols = int(float(value))
         # 코드에서 slider.set 한 경우(값이 이미 같음)는 무시
         if cols != min(self.cols, self.MAX_COLS):
+            self.manual_cols = True
             self.set_cols(cols)
             self.redraw()
 
@@ -208,10 +260,12 @@ class App:
         if not 0 <= cols <= MAX_TILES:
             messagebox.showerror("입력 오류", "가로 칸은 0(자동) 이상의 정수입니다.")
             return
+        self.manual_cols = cols != 0
         self.set_cols(cols or self.auto_cols)
         self.redraw()
 
     def use_auto_cols(self):
+        self.manual_cols = False
         self.set_cols(self.auto_cols)
         self.redraw()
 

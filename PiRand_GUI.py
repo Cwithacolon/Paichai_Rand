@@ -147,7 +147,7 @@ class App:
               ("n", "횟수", 500, 1, 5000)]
 
     def __init__(self, root):
-        root.title("난수 타일 보기")
+        root.title("난수 타일 보기 - 신버전 (원주율)")
         root.geometry("900x800")
 
         self.results, self.lo, self.hi = [], 0, 1
